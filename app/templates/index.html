@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mesin Pencari Artikel IJID</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+
+  <header>
+    <div class="header-inner">
+      <div class="header-title">Mesin Pencari Artikel IJID</div>
+      <div class="header-sub">Indonesian Journal of Information and Development &mdash; UIN Sunan Kalijaga</div>
+    </div>
+  </header>
+
+  <main>
+    <div class="search-card">
+
+      <div class="search-row">
+        <input id="query" type="text" placeholder="Masukkan kata kunci pencarian..." autocomplete="off" />
+        <button id="btn-search" onclick="doSearch()">Cari</button>
+      </div>
+
+      <div class="options-row">
+        <div class="opt-group">
+          <label for="algorithm">Algoritma</label>
+          <select id="algorithm" onchange="onAlgoChange()">
+            <option value="vsm">VSM &mdash; TF-IDF + Cosine Similarity</option>
+            <option value="knn">KNN &mdash; K-Nearest Neighbors</option>
+            <option value="extended_boolean">Extended Boolean</option>
+          </select>
+        </div>
+
+        <div class="opt-group" id="k-group" style="display:none">
+          <label for="k-val">Jumlah Tetangga (K)</label>
+          <input id="k-val" type="number" value="5" min="1" max="100" />
+        </div>
+
+        <div class="algo-desc" id="algo-desc">
+          Memeringkat dokumen berdasarkan bobot TF-IDF dan kemiripan kosinus terhadap kueri.
+        </div>
+      </div>
+
+    </div>
+
+    <div id="status-bar" class="status-bar" style="display:none"></div>
+
+    <div id="results-wrap" style="display:none">
+      <div class="results-meta" id="results-meta"></div>
+      <table class="results-table">
+        <thead>
+          <tr>
+            <th class="col-no">No</th>
+            <th class="col-title">Judul Artikel</th>
+            <th class="col-score">Skor</th>
+            <th class="col-link">Tautan</th>
+          </tr>
+        </thead>
+        <tbody id="results-body"></tbody>
+      </table>
+    </div>
+
+    <div id="empty-state" class="empty-state">
+      <div class="empty-icon">&#128269;</div>
+      <p>Masukkan kata kunci untuk mencari artikel jurnal IJID</p>
+      <p class="empty-hint">Contoh: <em>machine learning</em>, <em>neural network</em>, <em>image classification</em></p>
+    </div>
+
+  </main>
+
+  <script>
+    const ALGO_DESC = {
+      vsm: 'Memeringkat dokumen berdasarkan bobot TF-IDF dan kemiripan kosinus terhadap kueri.',
+      knn: 'Mencari K dokumen paling dekat secara Euclidean dalam ruang vektor TF-IDF.',
+      extended_boolean: 'Memberikan skor lunak (0–1) berdasarkan seberapa baik dokumen memenuhi semua term kueri (AND, p=2).',
+    };
+
+    function onAlgoChange() {
+      const algo = document.getElementById('algorithm').value;
+      document.getElementById('k-group').style.display = algo === 'knn' ? 'flex' : 'none';
+      document.getElementById('algo-desc').textContent = ALGO_DESC[algo] || '';
+    }
+
+    document.getElementById('query').addEventListener('keydown', e => {
+      if (e.key === 'Enter') doSearch();
+    });
+
+    async function doSearch() {
+      const query = document.getElementById('query').value.trim();
+      if (!query) { showStatus('Harap masukkan kata kunci pencarian.', 'error'); return; }
+
+      const algorithm = document.getElementById('algorithm').value;
+      const k = parseInt(document.getElementById('k-val').value) || 5;
+
+      showStatus('Sedang mencari…', 'loading');
+      hide('results-wrap');
+      hide('empty-state');
+
+      try {
+        const res = await fetch('/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query, algorithm, k }),
+        });
+        const data = await res.json();
+
+        if (data.error) { showStatus('Kesalahan: ' + data.error, 'error'); return; }
+        renderResults(data.results, query, algorithm);
+      } catch {
+        showStatus('Gagal menghubungi server. Coba lagi.', 'error');
+      }
+    }
+
+    function renderResults(results, query, algorithm) {
+      hideStatus();
+      const tbody = document.getElementById('results-body');
+      tbody.innerHTML = '';
+
+      if (!results.length) {
+        document.getElementById('empty-state').innerHTML =
+          `<div class="empty-icon">&#128269;</div><p>Tidak ada hasil untuk <strong>"${escHtml(query)}"</strong></p>`;
+        show('empty-state');
+        return;
+      }
+
+      const algoLabel = {
+        vsm: 'VSM',
+        knn: 'KNN',
+        extended_boolean: 'Extended Boolean',
+      }[algorithm] || algorithm;
+
+      document.getElementById('results-meta').innerHTML =
+        `Menampilkan <strong>${results.length}</strong> hasil untuk <strong>"${escHtml(query)}"</strong> &mdash; Algoritma: <strong>${algoLabel}</strong>`;
+
+      results.forEach((item, i) => {
+        const scoreClass = item.score >= 0.5 ? 'score-high' : item.score >= 0.2 ? 'score-mid' : 'score-low';
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td class="col-no">${i + 1}</td>
+          <td class="col-title">${escHtml(item.judul)}</td>
+          <td class="col-score"><span class="badge ${scoreClass}">${item.score.toFixed(4)}</span></td>
+          <td class="col-link">${item.url
+            ? `<button class="link-btn" onclick="openUrl('${escAttr(item.url)}')">&#8599;</button>`
+            : '<span class="no-link">-</span>'}</td>`;
+        tbody.appendChild(tr);
+      });
+
+      show('results-wrap');
+    }
+
+    function openUrl(url) {
+      if (typeof pywebview !== 'undefined' && pywebview.api) {
+        pywebview.api.open_url(url);
+      } else {
+        window.open(url, '_blank');
+      }
+    }
+
+    function showStatus(msg, type) {
+      const el = document.getElementById('status-bar');
+      el.textContent = msg;
+      el.className = 'status-bar ' + type;
+      el.style.display = 'block';
+    }
+    function hideStatus() {
+      document.getElementById('status-bar').style.display = 'none';
+    }
+    function show(id) { document.getElementById(id).style.display = ''; }
+    function hide(id) { document.getElementById(id).style.display = 'none'; }
+
+    function escHtml(s) {
+      const d = document.createElement('div');
+      d.appendChild(document.createTextNode(s));
+      return d.innerHTML;
+    }
+    function escAttr(s) { return s.replace(/'/g, '&#39;').replace(/"/g, '&quot;'); }
+  </script>
+
+</body>
+</html>
